@@ -1,0 +1,6 @@
+{
+  "name": "QuemFaz",
+  "description": "Plataforma estilo Uber para contratação e gerenciamento de serviços domésticos e gerais, como encanador, eletricista, pintor e marceneiro, com rastreamento em tempo real, chat e painel administrativo.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
