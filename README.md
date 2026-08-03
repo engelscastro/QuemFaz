@@ -1,322 +1,219 @@
-# 🛠️ QuemFaz - Plataforma Digital de Serviços Residenciais
+# QuemFaz — Plataforma Digital de Serviços Residenciais
 
-O **QuemFaz** é uma plataforma digital inovadora inspirada no modelo "Uber" para contratação e prestação de serviços residenciais gerais e reparos domésticos (como Encanamento, Elétrica, Pintura, Marcenaria, Serviços Gerais, Mudança/Frete, Pedreiro e Dedetização).
+O **QuemFaz** é uma plataforma inspirada no modelo "Uber" para contratação e prestação de serviços residenciais (Encanamento, Elétrica, Pintura, Marcenaria, Serviços Gerais, Mudança/Frete, Pedreiro e Dedetização).
 
-O sistema foi desenhado para oferecer agendamento imediato, pareamento geográfico inteligente em tempo real, acompanhamento do profissional por GPS, chat integrado, pagamentos digitais seguros e mediação de conflitos automatizada por Inteligência Artificial (Gemini API).
+O sistema oferece solicitação imediata ou agendada, acompanhamento do profissional por GPS real em mapa com ruas reais, chat integrado, estimativa de preço por IA (opcional), e mediação de disputas com apoio de IA (decisão final sempre humana).
 
----
-
-## 📱 Sumário
-1. [Visão Geral do Sistema](#-visão-geral-do-sistema)
-2. [Guia do Usuário (Cliente)](#-guia-do-usuário-cliente)
-3. [Guia do Profissional (Prestador)](#-guia-do-profissional-prestador)
-4. [Painel do Administrador (Gestão & IA)](#-painel-do-administrador-gestão--ia)
-5. [Guia do Desenvolvedor (Técnico & Arquitetura)](#-guia-do-desenvolvedor-técnico--arquitetura)
-   - [Arquitetura de Microsserviços Reativos](#arquitetura-de-microsserviços-reativos)
-   - [Modelagem de Tópicos do Apache Kafka](#modelagem-de-tópicos-do-apache-kafka)
-   - [Android SDK (Serviço de GPS em Kotlin)](#android-sdk-serviço-de-gps-em-kotlin)
-   - [Estrutura do Código & Tecnologias](#estrutura-do-código--tecnologias)
-6. [Instruções de Inicialização e Desenvolvimento](#-instruções-de-inicialização-e-desenvolvimento)
+Este README documenta o estado **real e atual** do sistema (não uma visão aspiracional) — o que está implementado de fato, o que é simulado para fins de demonstração, como configurar e como rodar.
 
 ---
 
-## 🏛️ Visão Geral do Sistema
-
-O ecossistema QuemFaz é composto por três frentes de atuação sincronizadas:
-*   **Aplicativo do Cliente (Android/iOS):** Onde o cliente escolhe categorias, detalha problemas (fotos/texto), solicita prestadores instantaneamente, acompanha no mapa em tempo real e efetua o pagamento seguro.
-*   **Aplicativo do Prestador (Android/iOS):** Onde encanadores, eletricistas e pintores gerenciam sua disponibilidade (ficar Online), recebem chamados com distância/preço estimado, navegam até o cliente, utilizam o cronômetro de serviço e recebem repasses.
-*   **Painel Administrativo Web:** Interface de gestão para aprovação de fichas de novos parceiros (antepassados criminais e biometria), configuração de taxas/comissões, cadastro de cupons de desconto e arbitragem de disputas operadas pelo Gemini AI.
-
-Para fins de demonstração rápida e interatividade completa, a aplicação web inclui o **Simulador Duplo (Lado a Lado)**. Este simulador renderiza o App do Cliente e o App do Prestador em telas de smartphones simuladas na mesma página, compartilhando o estado reativo da "corrida" instantaneamente. Também dispõe do **Dev Hub**, um terminal de telemetria que exibe as mensagens trafegadas no barramento de eventos **Kafka** e os snippets oficiais do **Android SDK**.
-
----
-
-## 👤 Guia do Usuário (Cliente)
-
-Como contratar um serviço residencial em minutos:
-
-1.  **Escolha da Categoria:** Na tela inicial, o cliente seleciona a especialidade necessária (Encanamento, Elétrica, Pintura, Marcenaria ou Serviços Gerais).
-2.  **Descrição do Problema:** O cliente preenche o endereço do imóvel e descreve o reparo necessário. É possível fazer o upload ou simulação de envio de fotos do problema (por exemplo, uma torneira vazando).
-3.  **Orçamento Dinâmico:** O sistema calcula instantaneamente uma estimativa de preço baseada na complexidade e geolocalização.
-4.  **Agendamento Imediato ("Chamar"):** Ao clicar em "Chamar Profissional", o chamado entra em estado de busca (`searching`). Um radar visual é ativado, disparando eventos no barramento do sistema para alertar prestadores próximos no App do Prestador.
-5.  **Acompanhamento em Tempo Real:** Assim que um profissional aceita, o cliente visualiza o nome, foto, avaliação e a movimentação em tempo real do prestador no mapa.
-6.  **Chat Integrado:** Cliente e prestador podem conversar em tempo real para alinhar detalhes de acesso, ferramentas e horários.
-7.  **Execução & Timer:** O cliente acompanha o momento em que o prestador chega ao local e inicia o cronômetro do serviço.
-8.  **Pagamento Seguro:** Concluído o reparo, o cliente recebe o fechamento do valor (podendo aplicar cupons ativos como `CASA10` ou `REPARO20`). O pagamento pode ser feito via PIX, Cartão de Crédito ou Dinheiro diretamente pela plataforma.
-9.  **Avaliação:** O cliente avalia o prestador de 1 a 5 estrelas e deixa um comentário, retroalimentando o algoritmo de segurança e reputação.
+## Sumário
+1. [Visão Geral do Sistema](#visão-geral-do-sistema)
+2. [Guia do Usuário (Cliente)](#guia-do-usuário-cliente)
+3. [Guia do Profissional (Prestador)](#guia-do-profissional-prestador)
+4. [Painel do Administrador](#painel-do-administrador)
+5. [Arquitetura Técnica](#arquitetura-técnica)
+6. [Variáveis de Ambiente (`.env`)](#variáveis-de-ambiente-env)
+7. [Como Rodar](#como-rodar)
+8. [Segurança](#segurança)
+9. [Termos de Uso e Privacidade (LGPD)](#termos-de-uso-e-privacidade-lgpd)
+10. [O que é real vs. o que é simulado](#o-que-é-real-vs-o-que-é-simulado)
+11. [Estrutura do Projeto](#estrutura-do-projeto)
 
 ---
 
-## 🛠️ Guia do Profissional (Prestador)
+## Visão Geral do Sistema
 
-Como trabalhar e gerar renda na plataforma:
+O ecossistema QuemFaz tem três frentes:
 
-1.  **Registro de Credenciais:** Prestadores passam por uma triagem obrigatória no cadastro. Devem enviar documento de identidade (RG/CPF) e certidões criminais negativas para aprovação do administrador do app.
-2.  **Disponibilidade Dinâmica:** O profissional pode alternar entre os estados **Online** (pronto para receber serviços) e **Offline** através do botão de status no topo do seu app.
-3.  **Recebimento de Chamados:** Quando um cliente próximo solicita um serviço da sua especialidade, o prestador recebe um alerta vibratório/sonoro contendo a descrição do problema, foto enviada, distância em quilômetros e o valor estimado do serviço.
-4.  **Aceite ou Recusa:** O prestador pode aceitar o chamado de imediato ou recusá-lo, justificando o motivo da recusa (ex: "Muito longe", "Ferramenta inadequada").
-5.  **Navegação e Chegada:** O prestador visualiza a rota até o cliente no mapa. Ao chegar à residência, clica em **"Cheguei ao Local"**, notificando o cliente.
-6.  **Execução com Timer:** Ao iniciar o trabalho, o prestador clica em **"Iniciar Serviço"**. Um cronômetro de precisão monitora a duração da atividade.
-7.  **Ajuste de Orçamento (Se necessário):** Caso o prestador identifique complicações não previstas (ex: cano de cobre rompido na parede), ele pode propor um novo valor final com justificativa técnica. O cliente aprova o ajuste de valor na hora no seu respectivo aplicativo.
-8.  **Finalização e Repasse:** Ao concluir, o prestador encerra o serviço. O saldo é creditado em sua carteira virtual, já deduzindo a comissão padrão da plataforma (calculada dinamicamente com base nas políticas da empresa).
+- **App do Cliente:** escolhe categoria, descreve o problema, informa/usa o endereço (com preenchimento automático via GPS + geocodificação reversa), recebe estimativa de preço, acompanha o prestador em tempo real no mapa (com a rota real pelas ruas), conversa por chat e paga ao final.
+- **App do Prestador:** fica online/offline, recebe chamados da sua categoria, aceita ou recusa, navega até o cliente com rota real e ETA, registra fotos de antes/depois, ajusta preço quando necessário e acompanha seus ganhos.
+- **Painel Administrativo:** protegido por login real (usuário/senha), com aprovação de prestadores, gestão de cupons, controle de comissão, feed de atividade, exportação CSV e mediação de disputas com apoio de IA.
+
+Para demonstração, a aplicação também inclui um **Simulador Duplo** (Cliente e Prestador lado a lado na mesma tela, sincronizados de verdade via API) e um **Dev Hub** com telemetria — este último é uma vitrine visual/educativa e não expõe infraestrutura real (ver [seção 10](#o-que-é-real-vs-o-que-é-simulado)).
 
 ---
 
-## 💼 Painel do Administrador (Gestão & IA)
+## Guia do Usuário (Cliente)
 
-O centro de controle operacional da plataforma oferece:
+1. **Categoria:** escolha a especialidade (Encanador, Eletricista, Pintor, Marceneiro, Serviços Gerais, Mudança/Frete, Pedreiro, Dedetização).
+2. **Endereço:** digite manualmente ou clique em "Usar minha localização (GPS)" — o sistema pega a posição do dispositivo e preenche o endereço automaticamente (rua, bairro, cidade, UF) via geocodificação reversa.
+3. **Descrição e agendamento:** descreva o problema; escolha atendimento imediato ou agendado para uma data/hora futura.
+4. **Estimativa de preço:** o sistema sugere uma faixa de valor (via IA, quando configurada, ou uma tabela padrão por categoria).
+5. **Solicitação:** ao confirmar, o chamado é criado no servidor e fica visível para prestadores da categoria, online e verificados.
+6. **Acompanhamento:** ao ser aceito, o cliente vê o mapa com a posição real do prestador, a rota pelas ruas até o endereço e o tempo estimado de chegada.
+7. **Chat:** mensagens reais entre cliente e prestador, persistidas no servidor.
+8. **Pagamento:** ao final, aplica cupom (se houver) e confirma o pagamento (Pix, cartão ou dinheiro — sem integração real de cobrança nesta versão).
+9. **Avaliação e recibo:** avalia o prestador e pode emitir um recibo do serviço.
+10. **Cancelamento/disputa:** o cliente pode cancelar um chamado ativo ou abrir uma disputa, que vai para mediação administrativa.
 
-1.  **Métricas Financeiras Globais:**
-    *   **Faturamento do App:** Soma total arrecadada através da taxa de comissão sobre serviços concluídos.
-    *   **Volume Transacionado:** O montante financeiro total movimentado entre clientes e prestadores.
-    *   **Indicadores em Tempo Real:** Quantidade de serviços em andamento ativo e contestações abertas.
-2.  **Gestão e Aprovação de Credenciais:** Listagem de prestadores cadastrados com status da verificação de antecedentes. O administrador visualiza fotos, histórico de avaliações e aprova/rejeita documentos com um clique.
-3.  **Controle de Taxas:** Slider interativo para ajustar a porcentagem de comissão cobrada pelo app (entre 5% e 30% por transação).
-4.  **Gestão de Campanhas de Desconto (Cupons):** Formulário completo para criar, cadastrar e deletar cupons promocionais ativos por porcentagem (%) ou valor fixo (R$).
-5.  **Árbitro de Conflitos via Inteligência Artificial (Gemini AI):**
-    *   Em caso de desacordo (ex: cliente contesta que o serviço não cobriu o vazamento completo, e o prestador alega que o reparo extra estava fora do escopo original), o administrador pode acionar o **Árbitro de IA**.
-    *   O Gemini analisa detalhadamente o escopo do chamado, a justificativa da disputa, as alegações de ambas as partes e o **histórico completo do chat de mensagens**.
-    *   A IA retorna uma decisão neutra e legalmente justificada, sugerindo a divisão exata de reembolso ao cliente e repasse ao prestador (ex: reembolso de 40% ao cliente por pequenos danos e repasse de 60% ao prestador pelas horas trabalhadas).
-    *   O administrador clica em **"Aprovar e Executar Devolução Financeira"** para liquidar o saldo e arquivar a disputa.
+## Guia do Profissional (Prestador)
+
+1. **Cadastro/onboarding:** assistente de 5 etapas (dados, categoria, documentos, selfie, revisão) — a aprovação final é feita pelo administrador.
+2. **Disponibilidade:** alterna entre Online/Offline; enquanto online, o app busca novos chamados da sua categoria a cada poucos segundos.
+3. **Alertas:** som, vibração e notificação do sistema (quando a permissão é concedida) ao surgir um novo chamado.
+4. **Aceite ou recusa:** aceitar vincula o chamado a você; recusar apenas remove da sua lista (o chamado continua disponível para outros prestadores).
+5. **Rastreamento GPS real:** ative o rastreamento do dispositivo — a posição é enviada ao servidor periodicamente e usada para calcular a rota real e o ETA até o cliente.
+6. **Execução:** marca "Cheguei ao local", inicia o serviço (cronômetro real baseado no horário do servidor) e pode ajustar o valor final com justificativa, sujeito à aprovação do cliente.
+7. **Fotos:** registra fotos de antes/depois do serviço.
+8. **Finalização:** ao concluir e o cliente pagar, o chamado é arquivado no histórico e conta para as métricas de ganhos (painel com gráfico dos últimos 7 dias).
+9. **Raio de atendimento:** ajustável e salvo no dispositivo.
+
+## Painel do Administrador
+
+Acesso protegido por login (e-mail/senha) — não é mais uma aba aberta.
+
+- **Aprovação de prestadores:** aprova/rejeita a verificação de documentos (ação que exige sessão de admin autenticada no servidor).
+- **Comissão:** ajusta a porcentagem cobrada por chamado.
+- **Cupons:** cria e remove cupons de desconto (também exige sessão de admin).
+- **Feed de atividade e exportação CSV:** histórico consolidado dos chamados.
+- **Mediação de disputas:** a IA sugere uma decisão (reembolso total, parcial ou liberação ao prestador); o administrador revisa e executa — a decisão final é sempre humana.
 
 ---
 
-## 💻 Guia do Desenvolvedor (Técnico & Arquitetura)
+## Arquitetura Técnica
 
-### Arquitetura de Microsserviços Reativos
-
-O QuemFaz foi planejado sob os preceitos de arquiteturas orientadas a eventos de baixíssima latência (EDA - *Event-Driven Architecture*), essenciais para soluções estilo "on-demand" (Uber-like).
+O backend é um **monólito modular** (não microsserviços — ver seção 10 sobre o motivo): um processo Express único, organizado em camadas com responsabilidades bem separadas, o que facilita uma eventual extração futura em serviços independentes.
 
 ```
-[ App Cliente ]  <-- WebSocket Gateway -->  [ API Gateway / BFF ]
-[ App Prestador ] <--                      |
-                                           v
-                                    [ Apache Kafka ]
-                                   /       |        \
-        __________________________/        |         \__________________________
-       /                                   v                                    \
- [ Microserviço de ]              [ Microserviço de ]                     [ Microserviço de ]
-  [ Geolocalização ]                [ Transações ]                         [ IA e Segurança ]
+Rotas (server/routes/*.ts)       → validação HTTP, autenticação/autorização
+  └─ Serviços (server/services/*.ts) → regras de negócio, máquina de estados do chamado
+       └─ Repositórios (server/repositories/*.ts) → persistência intercambiável
 ```
 
-1.  **Transporte Bidirecional:** Os aplicativos móveis usam conexões persistentes via WebSockets para enviar atualizações contínuas de coordenadas geográficas (GPS).
-2.  **Ingress e Desacoplamento:** O API Gateway recebe estas requisições e as publica imediatamente no cluster do **Apache Kafka**. Isso protege o banco de dados principal de gargalos provocados por gravações constantes de telemetria de GPS.
-3.  **Processadores de Eventos (Consumers):** Serviços especializados em segundo plano consomem as mensagens de tópicos específicos para realizar operações pesadas assincronamente (como recalcular rotas, enviar notificações Push ou auditar transações financeiras).
+- **Persistência:** em memória por padrão (dados somem ao reiniciar — bom para testar); com `DATABASE_URL` configurada, usa PostgreSQL automaticamente (schema em `db/schema.sql`).
+- **Autenticação:** contas reais com senha em hash (bcrypt), sessão via JWT em cookie `httpOnly`/`Secure`/`SameSite=Strict` (inacessível a JavaScript), refresh token revogável no banco.
+- **Mapa:** Leaflet + tiles do CartoDB (estilo minimalista, focado na malha viária) sobre dados do OpenStreetMap.
+- **Geocodificação reversa:** Nominatim (OpenStreetMap), consultado pelo servidor.
+- **Roteamento (melhor caminho):** OSRM (Open Source Routing Machine), consultado pelo servidor — desenha a rota real pelas ruas e calcula distância/ETA.
+- **Sincronização entre dispositivos:** feita por *polling* (o app consulta o servidor a cada poucos segundos) — funcional para o estágio atual; WebSockets são o próximo passo natural para tempo real de verdade.
+- **IA (Gemini, opcional):** usada para estimativa de preço e sugestão de mediação de disputas. Sem `GEMINI_API_KEY`, o sistema usa respostas padrão (fallback) e continua funcionando normalmente.
+- **PWA:** manifest + service worker, instalável em iPhone e Android (exige HTTPS — em rede local, use um túnel como `ngrok` para testar a instalação no celular).
 
 ---
 
-### Modelagem de Tópicos do Apache Kafka
+## Variáveis de Ambiente (`.env`)
 
-Os dados trafegam pelo sistema divididos em quatro tópicos principais de alta performance. Abaixo estão as descrições técnicas e as estruturas de carga útil (payloads) de cada um:
+O projeto usa um arquivo `.env` na raiz para configuração. **Esse arquivo nunca deve ser enviado ao repositório** — mesmo estando o repositório em modo privado, ele fica de fora do controle de versão (o `.gitignore` já exclui qualquer `.env*`, exceto o `.env.example`, que é só um modelo sem segredos reais).
 
-#### 1. `quemfaz.solicitacoes`
-Registra o ciclo de vida completo de uma solicitação de serviço doméstica, desde sua criação até sua conclusão ou cancelamento.
-*   **Payload do Evento `SOLICITACAO_CRIADA`:**
-    ```json
-    {
-      "eventId": "evt_1720612345678",
-      "eventType": "SOLICITACAO_CRIADA",
-      "clientId": "u_client_99",
-      "clientName": "Carlos Silva",
-      "category": "encanador",
-      "address": "Av. Paulista, 1000 - Bela Vista",
-      "location": { "lat": -23.5612, "lng": -46.6558 },
-      "estimatedPrice": 120
-    }
-    ```
-*   **Payload do Evento `SOLICITACAO_ACEITA`:**
-    ```json
-    {
-      "eventId": "evt_1720612349912",
-      "eventType": "SOLICITACAO_ACEITA",
-      "jobId": "job_301",
-      "providerId": "p_provider_02",
-      "providerName": "Marcos Encanador",
-      "estimatedArrivalMinutes": 6
-    }
-    ```
+Para configurar, copie o modelo e edite os valores:
 
-#### 2. `quemfaz.rastreamento`
-Canal de streaming contínuo de coordenadas de localização dos profissionais em trânsito.
-*   **Payload do Evento `LOCALIZACAO_ATUALIZADA`:**
-    ```json
-    {
-      "eventId": "evt_1720612360000",
-      "eventType": "LOCALIZACAO_ATUALIZADA",
-      "providerId": "p_provider_02",
-      "latitude": -23.5598,
-      "longitude": -46.6534,
-      "speedKmh": 42.5,
-      "bearing": 120.4,
-      "batteryPercent": 94
-    }
-    ```
-
-#### 3. `quemfaz.pagamentos`
-Garante a consistência final da transação financeira, processando cobranças e descontos de taxas administrativas.
-*   **Payload do Evento `PAGAMENTO_PROCESSADO`:**
-    ```json
-    {
-      "eventId": "evt_1720612399999",
-      "eventType": "PAGAMENTO_PROCESSADO",
-      "jobId": "job_301",
-      "clientId": "u_client_99",
-      "amount": 120,
-      "method": "pix",
-      "status": "completed"
-    }
-    ```
-
-#### 4. `quemfaz.seguranca`
-Monitora incidentes críticos, verificações de ficha limpa de prestadores e disputas financeiras complexas.
-*   **Payload do Evento `DISPUTA_ABERTA`:**
-    ```json
-    {
-      "eventId": "evt_1720612450000",
-      "eventType": "DISPUTA_ABERTA",
-      "jobId": "job_301",
-      "reason": "Vazamento não cessou inteiramente.",
-      "timestamp": "2026-07-10T14:52:10.000Z"
-    }
-    ```
-
----
-
-### Android SDK (Serviço de GPS em Kotlin)
-
-Abaixo está o código Kotlin nativo implementado no aplicativo móvel dos parceiros utilizando o **Android SDK** (`FusedLocationProviderClient`) para coletar coordenadas do GPS em background de forma eficiente e transmiti-las ao gateway de eventos via WebSocket/Kafka.
-
-```kotlin
-package com.quemfaz.app.services
-
-import android.app.Service
-import android.content.Intent
-import android.os.IBinder
-import android.os.Looper
-import com.google.android.gms.location.*
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import org.json.JSONObject
-
-/**
- * Serviço Nativo do Android SDK para rastreamento de GPS em background
- * com transmissão reativa para o barramento Kafka do QuemFaz
- */
-class ProviderTrackingService : Service() {
-
-    private lateinit var fusedLocationClient: FusedLocationProviderClient
-    private lateinit var locationCallback: LocationCallback
-    private var webSocket: WebSocket? = null
-
-    override fun onCreate() {
-        super.onCreate()
-        fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
-        initWebSocket()
-        startLocationUpdates()
-    }
-
-    private fun initWebSocket() {
-        val client = OkHttpClient()
-        val request = Request.Builder()
-            .url("ws://api.quemfaz.com.br/ws/tracking")
-            .build()
-        
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
-                // Conectado com sucesso ao Gateway/BFF do QuemFaz
-            }
-        })
-    }
-
-    private fun startLocationUpdates() {
-        // Configurações do GPS usando as melhores práticas de energia do Android SDK
-        val locationRequest = LocationRequest.Builder(
-            Priority.PRIORITY_HIGH_ACCURACY, 5000 // Intervalo de 5 segundos
-        ).build()
-
-        locationCallback = object : LocationCallback() {
-            override fun onLocationResult(locationResult: LocationResult) {
-                for (location in locationResult.locations) {
-                    val payload = JSONObject().apply {
-                        put("providerId", "p1")
-                        put("latitude", location.latitude)
-                        put("longitude", location.longitude)
-                        put("speed", location.speed)
-                        put("bearing", location.bearing)
-                        put("timestamp", System.currentTimeMillis())
-                    }
-                    // Transmite os dados de telemetria ao Gateway em tempo real
-                    webSocket?.send(payload.toString())
-                }
-            }
-        }
-
-        try {
-            fusedLocationClient.requestLocationUpdates(
-                locationRequest, locationCallback, Looper.getMainLooper()
-            )
-        } catch (unlikely: SecurityException) {
-            // Tratamento caso a permissão ACCESS_FINE_LOCATION tenha sido revogada pelo usuário
-        }
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
-}
+```bash
+cp .env.example .env
 ```
 
----
+| Variável | Obrigatória? | Para que serve |
+|---|---|---|
+| `JWT_SECRET` | **Sim, em produção** (opcional em dev, mas recomendado sempre) | Segredo usado para assinar as sessões de login (JWT). Gere um valor aleatório forte com: `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`. Nunca reutilize o mesmo valor entre ambientes. |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Não (mas recomendado) | Se as duas estiverem definidas e ainda não existir nenhum admin cadastrado, o servidor cria essa conta automaticamente no primeiro boot. Troque a senha depois pelo painel, ou apague essas variáveis após o primeiro login. |
+| `DATABASE_URL` | Não | String de conexão do PostgreSQL. Sem ela, o sistema roda com dados em memória (perde tudo ao reiniciar — ótimo para testar). Com ela, roda o schema uma vez: `psql "$DATABASE_URL" -f db/schema.sql`. |
+| `GEMINI_API_KEY` | Não | Chave da API do Google Gemini, para estimativas de preço e mediação de disputa geradas por IA. Sem ela, o sistema usa respostas padrão e funciona normalmente. |
+| `GEMINI_MODEL` | Não | Nome do modelo Gemini a usar (padrão já definido no código). |
+| `PORT` | Não | Porta do servidor (padrão `3000`). |
+| `COOKIE_DOMAIN` | Não | Domínio do cookie de sessão em produção (ex.: `.quemfaz.app`). Deixe vazio em desenvolvimento local. |
+| `ALLOWED_ORIGINS` | Não | Lista de domínios (separados por vírgula) autorizados a chamar a API de um domínio diferente do da própria aplicação. Deixe vazio para uso local (o próprio app falando com o próprio servidor sempre funciona). |
+| `APP_URL` | Não | URL pública da aplicação, usada em textos/links. |
 
-### Estrutura do Código & Tecnologias
-
-A aplicação web de simulação foi construída em cima de uma pilha tecnológica moderna e altamente responsiva:
-
-*   **Vite + React (TypeScript):** Componentes tipados e compilação ultra veloz.
-*   **Tailwind CSS (v4):** Estilização baseada em utilitários visuais elegantes e totalmente responsiva.
-*   **Lucide-React:** Biblioteca unificada de ícones modernos para interfaces.
-*   **Motion (Framer Motion):** Transições suaves e animações de radar, mudando abas e renderizando os componentes do simulador com alta fluidez gráfica.
-*   **Gemini API Integration:** Conector inteligente no servidor para tomada de decisões administrativas imparciais na mediação de disputas.
-
-#### Estrutura do Projeto:
-*   `/src/App.tsx`: Gerenciador principal do sistema. Controla o estado unificado do serviço de reparo ativo e gerencia os toggles de visualização (Simulador Duplo, App Cliente, App Prestador, Painel Admin, Dev Hub).
-*   `/src/types.ts`: Definições globais de interfaces de dados TypeScript (como `Job`, `Provider`, `Coupon`, `Message`, etc.).
-*   `/src/data.ts`: Dados iniciais simulados para popular categorias de prestadores, contatos iniciais e históricos de transações.
-*   `/src/components/ClientApp.tsx`: Interface completa do smartphone do cliente. Contém mapas visuais simulados de rota, fluxo de seleção de categorias e upload de mídias.
-*   `/src/components/ProviderApp.tsx`: Interface completa do smartphone do profissional, com chave de ficar online, notificações sonoras de novas ordens, cronômetro de serviço e histórico de ganhos.
-*   `/src/components/AdminPanel.tsx`: Painel administrativo com cartões de estatísticas financeiras, área de aprovação documental e o fluxo interativo do Árbitro de IA do Gemini.
-*   `/src/components/DeveloperHub.tsx`: Painel de telemetria que captura todos os eventos simulados trafegando em tempo real pelo Apache Kafka e hospeda os códigos-fonte explicativos do Android SDK.
-*   `/server.ts`: Servidor Node (Express) que expõe endpoints de saúde e a rota de resolução de disputas integrada ao Gemini de forma segura.
+Veja `.env.example` para o modelo completo com comentários.
 
 ---
 
-## 🚀 Instruções de Inicialização e Desenvolvimento
+## Como Rodar
 
 ### Pré-requisitos
-Certifique-se de possuir o Node.js instalado (v18 ou superior).
+Node.js 18 ou superior.
 
-### Instalação de Dependências
-Para instalar todas as dependências requeridas no escopo da aplicação, execute:
-```bash
-npm install
-```
+### Localmente, no seu computador
 
-### Inicialização em Ambiente de Desenvolvimento
-Para iniciar o servidor local com recarregamento automático e suporte completo aos endpoints backend e frontend, utilize:
 ```bash
+npm install                # só na primeira vez (ou quando dependências novas forem adicionadas)
+cp .env.example .env       # depois edite o .env com seus valores (veja a seção acima)
 npm run dev
 ```
-O servidor será hospedado por padrão na porta **3000** (exigido pela arquitetura de ingress). Abra o seu navegador e acesse: `http://localhost:3000`.
 
-### Compilação de Produção
-Para gerar os arquivos otimizados e minificados para deploy:
+Abra `http://localhost:3000`. Sem nenhuma configuração além do `JWT_SECRET`, o app já funciona por completo (dados em memória, IA com respostas padrão).
+
+### Acessando de outro dispositivo na mesma rede
+Use o IP da sua máquina em vez de `localhost` (ex.: `http://192.168.0.10:3000`).
+
+### Instalando como PWA no celular (iPhone/Android)
+A instalação como app (ícone na tela inicial) exige HTTPS. Para testar isso localmente, use um túnel como `ngrok`:
 ```bash
-npm run build
+ngrok http 3000
 ```
-O build estático do React será compilado no diretório `/dist` e o arquivo do servidor backend em `/dist/server.cjs`.
+Abra a URL HTTPS gerada pelo ngrok no navegador do celular e use "Adicionar à Tela de Início" (Safari/iOS) ou "Instalar app" (Chrome/Android).
 
-### Executando o Servidor de Produção
-Após compilar a aplicação, inicie o ecossistema com o comando:
+### Produção
+
 ```bash
-npm run start
+npm run build   # gera dist/ (front) e dist/server.cjs (backend)
+npm start
+```
+
+Em produção, `JWT_SECRET` é obrigatório — o servidor recusa subir sem ele.
+
+---
+
+## Segurança
+
+Resumo do que está implementado (detalhes técnicos nos comentários do próprio código, em `server/middleware.ts`, `server/services/authService.ts` e arquivos de rotas):
+
+- Senhas em hash (bcrypt), nunca em texto puro.
+- Sessão via JWT em cookie `httpOnly` + `Secure` (produção) + `SameSite=Strict` — inacessível a JavaScript no navegador.
+- Refresh token revogável (logout invalida a sessão de verdade no servidor).
+- Autorização por papel: ações administrativas sensíveis (aprovar prestador, gerenciar cupons, arbitrar disputa) exigem sessão de admin autenticada, não apenas um campo autodeclarado.
+- CORS com lista de domínios permitidos (`ALLOWED_ORIGINS`) e same-origin sempre liberado.
+- Content-Security-Policy e demais cabeçalhos de segurança HTTP.
+- Rate limiting geral por IP e um limite mais restrito, por IP e por conta, em login/cadastro (proteção contra força bruta).
+- Mensagens de erro genéricas em falhas de login (não revelam se um e-mail existe na base).
+- Consultas ao banco sempre parametrizadas (sem interpolação de string — proteção contra SQL injection).
+- Erros internos nunca vazam detalhes/stack trace para o cliente.
+
+---
+
+## Termos de Uso e Privacidade (LGPD)
+
+O arquivo `QuemFaz_Termos_de_Uso_e_Privacidade_LGPD.docx`, na raiz do projeto, documenta — com base em revisão do próprio código — todos os dados pessoais coletados pelo sistema, a finalidade e base legal de cada tratamento, o compartilhamento com terceiros (ex.: envio de descrições à API do Gemini) e os direitos do titular conforme a LGPD. Contém campos entre colchetes (razão social, CNPJ, e-mail do encarregado) que precisam ser preenchidos antes de publicar o documento — recomenda-se revisão por advogado antes do uso comercial.
+
+---
+
+## O que é real vs. o que é simulado
+
+Este projeto passou por uma evolução de protótipo de pitch para um sistema funcional, e nem tudo do material original de apresentação corresponde ao que existe hoje. Para não haver ambiguidade:
+
+**Real e funcional:** backend Express com banco de dados opcional (Postgres), autenticação real, GPS real do dispositivo, mapa real com rota real (OSRM) e geocodificação real (Nominatim), chat real persistido, sincronização entre dispositivos via polling, PWA instalável, IA real (Gemini) para estimativa de preço e sugestão de mediação quando configurada.
+
+**Simulado, para fins de demonstração:**
+- **Verificação de antecedentes do prestador:** hoje é uma simulação determinística (não consulta bases criminais reais). A aprovação no painel reflete apenas conferência manual de documento.
+- **Pagamento:** o fluxo registra a confirmação de pagamento no sistema, mas não há integração real com um provedor de pagamentos (PSP) nesta versão.
+- **Dev Hub (Kafka/Android SDK):** o painel de telemetria e os trechos de código Android/Kotlin exibidos ali são uma vitrine educativa de uma arquitetura de referência (Kafka + microsserviços + app nativo) — **não existe** cluster Kafka, microsserviços separados ou app Android real rodando; tudo isso é gerado no próprio navegador para fins de demonstração conceitual. A arquitetura real hoje é o monólito modular descrito acima, desenhado para permitir essa evolução no futuro se e quando fizer sentido.
+
+---
+
+## Estrutura do Projeto
+
+```
+server.ts                        # Entrypoint do backend
+server/config.ts                 # Configuração central (lê o .env)
+server/middleware.ts             # Segurança: headers, CSP, CORS, rate limit, autenticação JWT
+server/domain/                   # Tipos e máquina de estados do chamado
+server/repositories/             # Persistência intercambiável (memory.ts / postgres.ts)
+server/services/                 # Regras de negócio (jobService, authService)
+server/routes/                   # Endpoints HTTP: jobs, providers, coupons, auth, ai, geocode, routing
+db/schema.sql                    # Schema PostgreSQL (rode uma vez se usar DATABASE_URL)
+
+src/App.tsx                      # Componente raiz, alterna entre os modos de visualização
+src/api.ts                       # Cliente de API do front-end
+src/types.ts                     # Tipos compartilhados do front-end
+src/hooks/                       # useGeolocation, useLocalStorage, useInterval
+src/components/ClientApp.tsx     # App do Cliente
+src/components/ProviderApp.tsx   # App do Prestador
+src/components/AdminPanel.tsx    # Painel Administrativo
+src/components/AdminLogin.tsx    # Tela de login do admin
+src/components/RealMap.tsx       # Mapa real (Leaflet) com rota e HUD
+src/components/OnboardingWizard.tsx
+src/components/DeveloperHub.tsx  # Vitrine conceitual (ver seção "O que é real vs. simulado")
+public/manifest.webmanifest      # PWA
+public/sw.js                     # Service worker
 ```

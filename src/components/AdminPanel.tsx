@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Users, DollarSign, Settings, Percent, ShieldAlert,
   BarChart3, Plus, Check, X, AlertTriangle, FileText,
@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { Job, Provider, Coupon, SystemStats } from '../types';
 import { MOCK_PROVIDERS, MOCK_COUPONS } from '../data';
+import { api, mapServerJob, ApiError } from '../api';
 
 interface AdminPanelProps {
   jobsHistory: Job[];
@@ -28,6 +29,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 }) => {
   // Provider approval management
   const [providers, setProviders] = useState<Provider[]>(MOCK_PROVIDERS);
+
+  // Cupons: sincroniza com o servidor ao abrir o painel
+  useEffect(() => {
+    api.listCoupons()
+      .then(list => setCoupons(list.map(c => ({ code: c.code, discount: c.discount, type: c.type }))))
+      .catch(() => { /* servidor indisponível — mantém a lista local */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   
   // Coupon forms
   const [newCode, setNewCode] = useState('');
@@ -64,13 +73,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }));
   };
 
-  // Add a new discount coupon
-  const handleCreateCoupon = (e: React.FormEvent) => {
+  // Add a new discount coupon (persistido no servidor)
+  const handleCreateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCode.trim() || !newDiscount) return;
 
     const discountVal = parseInt(newDiscount, 10);
-    if (isNaN(discountVal)) return;
+    if (isNaN(discountVal) || discountVal <= 0) return;
 
     const newCoupon: Coupon = {
       code: newCode.trim().toUpperCase(),
@@ -78,13 +87,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       type: newType
     };
 
-    setCoupons([...coupons, newCoupon]);
-    setNewCode('');
-    setNewDiscount('');
+    try {
+      await api.createCoupon(newCoupon);
+      setCoupons(prev => [...prev.filter(c => c.code !== newCoupon.code), newCoupon]);
+      setNewCode('');
+      setNewDiscount('');
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Falha ao cadastrar o cupom.');
+    }
   };
 
-  // Delete a coupon
-  const handleDeleteCoupon = (code: string) => {
+  // Delete a coupon (persistido no servidor)
+  const handleDeleteCoupon = async (code: string) => {
+    try {
+      await api.deleteCoupon(code);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 404)) {
+        alert(err instanceof ApiError ? err.message : 'Falha ao remover o cupom.');
+        return;
+      }
+    }
     setCoupons(prev => prev.filter(c => c.code !== code));
   };
 
@@ -122,30 +144,80 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Apply arbitration decision to live database state
-  const handleApplyArbitration = () => {
+  // Export CSV do histórico de serviços
+  const handleExportCsv = () => {
+    const header = ['id', 'categoria', 'status', 'cliente', 'prestador', 'valor_estimado', 'valor_final', 'comissao_pct', 'pagamento', 'criado_em', 'finalizado_em', 'avaliacao'];
+    const escape = (v: unknown) => {
+      const s = String(v ?? '');
+      return /[",;\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const rows = jobsHistory.map(j => [
+      j.id, j.category, j.status, j.clientName, j.providerName || '',
+      j.estimatedPrice, j.finalPrice ?? '', j.commissionPercent, j.paymentMethod,
+      j.createdAt, j.finishedAt || '', j.ratingFromClient ?? ''
+    ].map(escape).join(';'));
+    const csv = '﻿' + [header.join(';'), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `quemfaz_relatorio_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Feed de atividade: eventos derivados dos logs de todos os chamados
+  const activityFeed = [
+    ...(currentJob ? currentJob.logs.map((text, i) => ({
+      key: `cur_${i}`, text, jobId: currentJob.id, when: currentJob.createdAt, live: true
+    })) : []),
+    ...jobsHistory.flatMap(job => job.logs.map((text, i) => ({
+      key: `${job.id}_${i}`, text, jobId: job.id, when: job.createdAt, live: false
+    })))
+  ].slice(0, 40);
+
+  // Aplica a decisão da arbitragem: transição REAL 'resolve' no servidor
+  // (a IA apenas sugeriu; quem decide e executa é o operador humano).
+  const handleApplyArbitration = async () => {
     if (!currentJob || !arbitrationResult) return;
 
     const price = currentJob.finalPrice || currentJob.estimatedPrice;
     const finalRefund = Math.round(price * (arbitrationResult.refundPercent / 100));
     const finalPayout = price - finalRefund;
 
-    const updatedJob: Job = {
-      ...currentJob,
-      status: 'completed', // Finalize dispute
-      finalPrice: finalPayout, // Adjust final price to pay provider
-      paymentStatus: 'refunded',
-      disputeResolved: true,
-      logs: [
-        ...currentJob.logs,
-        `Disputa resolvida administrativamente por IA. Reembolso de R$ ${finalRefund} feito ao cliente. Repasse de R$ ${finalPayout} feito ao prestador.`,
-        `Justificativa: "${arbitrationResult.justification}"`
-      ]
-    };
+    const localLogs = [
+      ...currentJob.logs,
+      `Disputa resolvida administrativamente. Reembolso de R$ ${finalRefund} ao cliente e repasse de R$ ${finalPayout} ao prestador.`,
+      `Justificativa: "${arbitrationResult.justification}"`
+    ];
 
-    setCurrentJob(updatedJob);
-    setArbitrationResult(null);
-    alert(`Decisão Arbitrária Aplicada! O cliente foi reembolsado em R$ ${finalRefund} e o prestador recebeu R$ ${finalPayout}.`);
+    try {
+      if (currentJob.synced) {
+        const server = await api.transition(
+          currentJob.id, 'resolve',
+          { id: 'admin1', role: 'admin' },
+          { refundPercent: arbitrationResult.refundPercent }
+        );
+        const merged = mapServerJob(server, currentJob);
+        merged.finalPrice = finalPayout;
+        merged.logs = localLogs;
+        setCurrentJob(merged);
+      } else {
+        // Chamado local (pré-migração): aplica só localmente
+        setCurrentJob({
+          ...currentJob,
+          status: 'completed',
+          finalPrice: finalPayout,
+          paymentStatus: 'refunded',
+          disputeResolved: true,
+          logs: localLogs,
+        });
+      }
+      setArbitrationResult(null);
+      alert(`Decisão aplicada! Cliente reembolsado em R$ ${finalRefund}; prestador recebeu R$ ${finalPayout}.`);
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Falha ao aplicar a decisão no servidor.');
+    }
   };
 
   return (
@@ -293,6 +365,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             </div>
           )}
+
+          {/* Activity feed */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-950 flex items-center gap-1.5">
+                <Activity className="w-4 h-4 text-slate-600" />
+                Feed de Atividade da Plataforma
+              </h3>
+              <button
+                onClick={handleExportCsv}
+                className="text-[10px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg px-3 py-1.5 flex items-center gap-1.5 transition-all"
+              >
+                <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                Exportar CSV
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-0 max-h-56 overflow-y-auto">
+              {activityFeed.length === 0 ? (
+                <p className="text-xs text-slate-400 py-4 text-center">Nenhuma atividade registrada ainda.</p>
+              ) : (
+                activityFeed.map((ev) => (
+                  <div key={ev.key} className="flex items-start gap-2.5 py-2 border-b border-slate-50 last:border-0">
+                    <span className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${ev.live ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'}`} />
+                    <div className="min-w-0">
+                      <p className="text-[11px] text-slate-700 leading-snug">{ev.text}</p>
+                      <span className="text-[9px] text-slate-400 font-mono">#{ev.jobId.slice(-6)}</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
 
           {/* Providers Document Approval */}
           <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col gap-4">

@@ -1,13 +1,17 @@
-import React, { useState } from 'react';
-import { 
-  User, ShieldCheck, Settings, Home, Wrench, Sparkles, AlertTriangle, Cpu, Smartphone
+import React, { useState, useEffect } from 'react';
+import {
+  User, ShieldCheck, Settings, Home, Wrench, Sparkles, AlertTriangle, Cpu, Smartphone, LogOut
 } from 'lucide-react';
 import { Role, Job, Coupon } from './types';
 import { ClientApp } from './components/ClientApp';
 import { ProviderApp } from './components/ProviderApp';
 import { AdminPanel } from './components/AdminPanel';
+import { AdminLogin } from './components/AdminLogin';
 import { DeveloperHub } from './components/DeveloperHub';
 import { INITIAL_JOBS, MOCK_COUPONS } from './data';
+import { useLocalStorage } from './hooks/useLocalStorage';
+import { useInterval } from './hooks/useInterval';
+import { api, mapServerJob, mapMessages, ApiError } from './api';
 
 function PhoneFrame({ title, badge, children }: { title: string; badge: string; children: React.ReactNode }) {
   return (
@@ -20,7 +24,7 @@ function PhoneFrame({ title, badge, children }: { title: string; badge: string; 
       </div>
 
       {/* Screen container */}
-      <div className="flex-1 bg-slate-50 rounded-[38px] overflow-hidden flex flex-col relative pt-8 border border-slate-950/20 shadow-inner h-[680px]">
+      <div className="flex-1 bg-slate-50 rounded-[38px] overflow-hidden flex flex-col relative pt-8 border border-slate-950/20 shadow-inner h-[560px] sm:h-[680px]">
         {/* Top bar */}
         <div className="absolute top-0 inset-x-0 h-8 bg-white flex items-center justify-between px-6 text-[10px] text-slate-600 font-bold tracking-tight">
           <span>09:41</span>
@@ -30,7 +34,7 @@ function PhoneFrame({ title, badge, children }: { title: string; badge: string; 
         </div>
 
         {/* Screen content */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden bg-slate-50 custom-phone-scroll flex flex-col">
+        <div className="@container flex-1 overflow-y-auto overflow-x-hidden bg-slate-50 custom-phone-scroll flex flex-col">
           {children}
         </div>
 
@@ -45,12 +49,71 @@ function PhoneFrame({ title, badge, children }: { title: string; badge: string; 
 
 export default function App() {
   const [role, setRole] = useState<Role>('dual');
-  const [currentJob, setCurrentJob] = useState<Job | null>(null);
-  const [jobsHistory, setJobsHistory] = useState<Job[]>(INITIAL_JOBS);
-  const [providerStatus, setProviderStatus] = useState<'online' | 'offline'>('online');
-  const [commissionPercent, setCommissionPercent] = useState<number>(15);
-  const [coupons, setCoupons] = useState<Coupon[]>(MOCK_COUPONS);
+  // Estado persistido em localStorage: sobrevive a refresh e fechamento do app
+  const [currentJob, setCurrentJob] = useLocalStorage<Job | null>('qf.currentJob', null);
+  const [jobsHistory, setJobsHistory] = useLocalStorage<Job[]>('qf.jobsHistory', INITIAL_JOBS);
+  const [providerStatus, setProviderStatus] = useLocalStorage<'online' | 'offline'>('qf.providerStatus', 'online');
+  const [commissionPercent, setCommissionPercent] = useLocalStorage<number>('qf.commissionPercent', 15);
+  const [coupons, setCoupons] = useLocalStorage<Coupon[]>('qf.coupons', MOCK_COUPONS);
   const [clientTab, setClientTab] = useState<'request' | 'active' | 'history'>('request');
+
+  // -------- Portão de acesso ao Painel Admin --------
+  // 'checking' evita um flash da tela de login antes de sabermos se já existe sessão válida
+  // (o cookie httpOnly não é legível por JS, então a única forma de saber é perguntar ao servidor).
+  const [adminAuth, setAdminAuth] = useState<'checking' | 'in' | 'out'>('checking');
+  useEffect(() => {
+    api.auth.me()
+      .then((u) => setAdminAuth(u.role === 'admin' ? 'in' : 'out'))
+      .catch(() => setAdminAuth('out'));
+  }, []);
+  const handleAdminLogout = async () => {
+    try { await api.auth.logout(); } catch { /* cookie já pode ter expirado — segue o fluxo */ }
+    setAdminAuth('out');
+  };
+
+  // -------- Sincronização central com o servidor (multiusuário) --------
+  // Enquanto houver um chamado ativo sincronizado, este polling mantém
+  // status, chat e posição do prestador atualizados em todos os dispositivos.
+  const ACTIVE_STATUSES = ['searching', 'accepted', 'arrived', 'in_progress', 'completed', 'disputed'];
+  const shouldSync = !!currentJob?.synced && ACTIVE_STATUSES.includes(currentJob.status);
+
+  useInterval(async () => {
+    if (!currentJob?.id) return;
+    try {
+      const [serverJob, serverMessages] = await Promise.all([
+        api.getJob(currentJob.id),
+        api.getMessages(currentJob.id),
+      ]);
+
+      // Chamado cancelado em outro dispositivo: limpa a visão local
+      if (serverJob.status === 'cancelled') {
+        setCurrentJob(null);
+        return;
+      }
+
+      // Posição real do prestador (transmitida pelo dispositivo dele)
+      let providerGeo: { lat: number; lng: number } | null = null;
+      if (serverJob.providerId && ['accepted', 'arrived', 'in_progress'].includes(serverJob.status)) {
+        try {
+          providerGeo = (await api.getProvider(serverJob.providerId)).location;
+        } catch { /* posição indisponível — segue sem */ }
+      }
+
+      setCurrentJob(prev => {
+        if (!prev || prev.id !== serverJob.id) return prev;
+        const merged = mapServerJob(serverJob, prev, mapMessages(serverMessages));
+        merged.providerGeo = providerGeo ?? prev.providerGeo ?? null;
+        return merged;
+      });
+    } catch (err) {
+      // Servidor reiniciado (memória zerada): o chamado deixa de existir lá.
+      // Mantém a visão local, mas para de sincronizar.
+      if (err instanceof ApiError && err.status === 404) {
+        setCurrentJob(prev => (prev ? { ...prev, synced: false } : prev));
+      }
+      // Erros de rede: silencioso — o polling tenta de novo no próximo ciclo
+    }
+  }, 2500, shouldSync);
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col text-slate-900 selection:bg-slate-900 selection:text-white">
@@ -77,7 +140,7 @@ export default function App() {
           </div>
 
           {/* Unified Synchronized Role Toggles */}
-          <div className="flex flex-wrap bg-slate-100 p-1 rounded-xl border border-slate-200 shadow-inner gap-1">
+          <div className="flex flex-nowrap sm:flex-wrap w-full sm:w-auto overflow-x-auto bg-slate-100 p-1 rounded-xl border border-slate-200 shadow-inner gap-1 [&>button]:whitespace-nowrap [&>button]:shrink-0">
             <button
               onClick={() => setRole('dual')}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 ${role === 'dual' ? 'bg-orange-500 text-slate-950 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
@@ -152,7 +215,7 @@ export default function App() {
       )}
 
       {/* Main Content Render Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <main className="@container flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {role === 'dual' && (
           <div className="flex flex-col xl:flex-row gap-8 justify-center items-stretch max-w-6xl mx-auto py-2">
             <PhoneFrame title="Aplicativo do Cliente" badge="App Cliente">
@@ -203,16 +266,35 @@ export default function App() {
           />
         )}
 
-        {role === 'admin' && (
-          <AdminPanel 
-            jobsHistory={jobsHistory}
-            currentJob={currentJob}
-            setCurrentJob={setCurrentJob}
-            commissionPercent={commissionPercent}
-            setCommissionPercent={setCommissionPercent}
-            coupons={coupons}
-            setCoupons={setCoupons}
-          />
+        {role === 'admin' && adminAuth === 'checking' && (
+          <div className="text-center text-slate-400 text-xs py-16">Verificando sessão...</div>
+        )}
+
+        {role === 'admin' && adminAuth === 'out' && (
+          <AdminLogin onSuccess={() => setAdminAuth('in')} />
+        )}
+
+        {role === 'admin' && adminAuth === 'in' && (
+          <>
+            <div className="flex justify-end mb-3">
+              <button
+                onClick={handleAdminLogout}
+                className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-lg transition-all"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sair da conta admin
+              </button>
+            </div>
+            <AdminPanel
+              jobsHistory={jobsHistory}
+              currentJob={currentJob}
+              setCurrentJob={setCurrentJob}
+              commissionPercent={commissionPercent}
+              setCommissionPercent={setCommissionPercent}
+              coupons={coupons}
+              setCoupons={setCoupons}
+            />
+          </>
         )}
 
         {role === 'devHub' && (

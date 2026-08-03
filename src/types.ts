@@ -2,14 +2,15 @@ export type Role = 'dual' | 'client' | 'provider' | 'admin' | 'devHub';
 
 export type ServiceCategory = 'encanador' | 'eletricista' | 'pintor' | 'marceneiro' | 'servicos_gerais' | 'mudanca_frete' | 'pedreiro' | 'dedetizacao';
 
-export type ServiceStatus = 
-  | 'idle' 
-  | 'searching' 
-  | 'accepted' 
-  | 'arrived' 
-  | 'in_progress' 
-  | 'completed' 
-  | 'disputed';
+export type ServiceStatus =
+  | 'idle'
+  | 'searching'
+  | 'accepted'
+  | 'arrived'
+  | 'in_progress'
+  | 'completed'
+  | 'disputed'
+  | 'cancelled';
 
 export interface Message {
   id: string;
@@ -56,6 +57,17 @@ export interface Job {
   ratingFromProvider?: number;
   timerMinutes?: number;
   timerSeconds?: number;
+  /** Agendamento: se presente, o serviço foi marcado para essa data/hora (ISO). */
+  scheduledFor?: string;
+  /** Comprovação fotográfica do serviço (nomes dos arquivos registrados). */
+  workPhotosBefore?: string[];
+  workPhotosAfter?: string[];
+  /** Coordenadas reais (GPS) do local do serviço. */
+  geo?: { lat: number; lng: number } | null;
+  /** Última posição real conhecida do prestador (vinda do servidor). */
+  providerGeo?: { lat: number; lng: number } | null;
+  /** true = este chamado existe no servidor (fluxo multiusuário). */
+  synced?: boolean;
   chatHistory: Message[];
   commissionPercent: number;
   disputeReason?: string;

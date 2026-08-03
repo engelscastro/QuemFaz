@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Wrench, Zap, Paintbrush, Hammer, CheckSquare, 
   MapPin, Clock, Star, MessageSquare, CreditCard, 
@@ -7,8 +7,11 @@ import {
   Truck, HardHat, Bug
 } from 'lucide-react';
 import { ServiceCategory, Provider, Job, Message } from '../types';
-import { VectorMap } from './VectorMap';
-import { MOCK_PROVIDERS, MOCK_COUPONS } from '../data';
+import { RealMap } from './RealMap';
+import { MOCK_PROVIDERS } from '../data';
+import { useGeolocation } from '../hooks/useGeolocation';
+import { openReceipt } from '../utils/receipt';
+import { api, mapServerJob, ApiError, DEMO_CLIENT } from '../api';
 
 interface ClientAppProps {
   currentJob: Job | null;
@@ -31,7 +34,18 @@ export const ClientApp: React.FC<ClientAppProps> = ({
   const [category, setCategory] = useState<ServiceCategory>('encanador');
   const [description, setDescription] = useState('');
   const [address, setAddress] = useState('Rua Augusta, 1500 - Consolação, São Paulo - SP');
-  const [clientLoc, setClientLoc] = useState({ x: 50, y: 50 });
+  // Local do serviço em coordenadas reais (padrão: centro de São Paulo)
+  const [clientGeoPos, setClientGeoPos] = useState<{ lat: number; lng: number }>({ lat: -23.5505, lng: -46.6333 });
+
+  // GPS real do dispositivo (posição única do cliente)
+  const clientGeo = useGeolocation();
+
+  // Agendamento: atendimento imediato ou marcado
+  const [scheduleMode, setScheduleMode] = useState<'now' | 'scheduled'>('now');
+  const [scheduledFor, setScheduledFor] = useState('');
+
+  // Perfil público do prestador (modal)
+  const [showProviderProfile, setShowProviderProfile] = useState(false);
   const [couponCode, setCouponCode] = useState('');
   const [couponDiscount, setCouponDiscount] = useState<number>(0);
   const [couponError, setCouponError] = useState('');
@@ -39,6 +53,7 @@ export const ClientApp: React.FC<ClientAppProps> = ({
 
   // Gemini Estimate States
   const [estimating, setEstimating] = useState(false);
+  const [estimateError, setEstimateError] = useState('');
   const [estimateData, setEstimateData] = useState<{
     minPrice: number;
     maxPrice: number;
@@ -58,62 +73,72 @@ export const ClientApp: React.FC<ClientAppProps> = ({
   const [ratingVal, setRatingVal] = useState(5);
   const [reviewText, setReviewText] = useState('');
 
-  // Status Auto Simulator - triggers fake progress steps for a complete, fluid interactive experience!
+  // O ciclo de vida do chamado agora é 100% real: as transições acontecem
+  // no servidor (aceite pelo prestador em outro dispositivo/painel) e chegam
+  // aqui via sincronização central do App. Nenhuma simulação local.
+
+  // Estado de criação do chamado + erros de API visíveis
+  const [requesting, setRequesting] = useState(false);
+  const [requestError, setRequestError] = useState('');
+  const [couponType, setCouponType] = useState<'percentage' | 'fixed'>('percentage');
+
+  // ---- Melhor rota do prestador até você (ruas reais, calculada no servidor via OSRM) ----
+  const [routeGeometry, setRouteGeometry] = useState<{ lat: number; lng: number }[] | null>(null);
+  const [routeInfo, setRouteInfo] = useState<{ distanceKm: number; durationMin: number } | null>(null);
+  const lastRouteFetchRef = useRef(0);
   useEffect(() => {
-    if (!currentJob) return;
-
-    if (currentJob.status === 'searching') {
-      const timer = setTimeout(() => {
-        // Find provider matching category
-        const provider = MOCK_PROVIDERS.find(p => p.category === currentJob.category) || MOCK_PROVIDERS[0];
-        
-        const updatedJob: Job = {
-          ...currentJob,
-          status: 'accepted',
-          providerId: provider.id,
-          providerName: provider.name,
-          logs: [...currentJob.logs, `Prestador ${provider.name} aceitou o chamado. A caminho...`],
-          chatHistory: [
-            {
-              id: 'sys_start',
-              sender: 'system',
-              text: `Conexão estabelecida com ${provider.name}.`,
-              timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-            },
-            {
-              id: 'init_p',
-              sender: 'provider',
-              text: `Olá! Sou o ${provider.name}. Já aceitei seu chamado e estou separando minhas ferramentas para ir até você.`,
-              timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-            }
-          ]
-        };
-        setCurrentJob(updatedJob);
-      }, 4000); // 4 seconds searching radar screen
-
-      return () => clearTimeout(timer);
+    const clientPos = currentJob?.geo || null;
+    const providerPos = currentJob?.providerGeo || null;
+    if (!clientPos || !providerPos) {
+      setRouteGeometry(null);
+      setRouteInfo(null);
+      return;
     }
+    const now = Date.now();
+    if (now - lastRouteFetchRef.current < 15000) return;
+    lastRouteFetchRef.current = now;
+    api.getRoute(providerPos, clientPos)
+      .then((r) => {
+        setRouteGeometry(r.coordinates);
+        setRouteInfo({ distanceKm: r.distanceKm, durationMin: r.durationMin });
+      })
+      .catch(() => { /* mantém a rota anterior (ou a linha reta de fallback do mapa) */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentJob?.geo?.lat, currentJob?.geo?.lng, currentJob?.providerGeo?.lat, currentJob?.providerGeo?.lng]);
 
-    if (currentJob.status === 'accepted') {
-      const timer = setTimeout(() => {
-        const updatedJob: Job = {
-          ...currentJob,
-          status: 'arrived',
-          logs: [...currentJob.logs, `Prestador ${currentJob.providerName} chegou ao endereço.`]
-        };
-        // Add arrived message to chat
-        updatedJob.chatHistory.push({
-          id: 'arr_p',
-          sender: 'provider',
-          text: "Cheguei aqui na frente! Pode me receber?",
-          timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-        });
-        setCurrentJob(updatedJob);
-      }, 10000); // 10 seconds of vehicle tracking animation on the city map
+  // GPS: quando o dispositivo entrega a posição, ela vira o local do serviço — e o campo de
+  // endereço é preenchido automaticamente com o nome real da rua (geocodificação reversa),
+  // para que o endereço exibido sempre corresponda à localização sincronizada do GPS.
+  const [geocoding, setGeocoding] = useState(false);
+  const [geocodeError, setGeocodeError] = useState('');
+  useEffect(() => {
+    if (!clientGeo.fix) return;
+    const { lat, lng } = clientGeo.fix;
+    setClientGeoPos({ lat, lng });
+    setGeocodeError('');
+    setGeocoding(true);
+    api.reverseGeocode(lat, lng)
+      .then((res) => setAddress(res.address))
+      .catch(() => setGeocodeError('Não foi possível identificar o endereço automaticamente. Confira ou edite manualmente.'))
+      .finally(() => setGeocoding(false));
+  }, [clientGeo.fix]);
 
-      return () => clearTimeout(timer);
-    }
+  // Relógio local para o cronômetro (derivado de startedAt do servidor)
+  const [nowTick, setNowTick] = useState(Date.now());
+  useEffect(() => {
+    if (currentJob?.status !== 'in_progress') return;
+    const id = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(id);
   }, [currentJob?.status]);
+
+  const elapsed = (() => {
+    if (!currentJob?.startedAt) return { mm: '00', ss: '00' };
+    const totalSec = Math.max(0, Math.floor((nowTick - new Date(currentJob.startedAt).getTime()) / 1000));
+    return {
+      mm: String(Math.floor(totalSec / 60)).padStart(2, '0'),
+      ss: String(totalSec % 60).padStart(2, '0'),
+    };
+  })();
 
   // Request estimate from backend Gemini
   const handleGetEstimate = async () => {
@@ -124,6 +149,7 @@ export const ClientApp: React.FC<ClientAppProps> = ({
 
     setEstimating(true);
     setEstimateData(null);
+    setEstimateError('');
 
     try {
       const res = await fetch('/api/estimate', {
@@ -131,10 +157,21 @@ export const ClientApp: React.FC<ClientAppProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ category, description })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || `Servidor respondeu com erro ${res.status}.`);
+      }
+      if (!data || typeof data.minPrice !== 'number' || typeof data.maxPrice !== 'number') {
+        throw new Error('Resposta inesperada do servidor. Verifique se o backend está rodando (npm run dev).');
+      }
       setEstimateData(data);
     } catch (err) {
       console.error(err);
+      setEstimateError(
+        err instanceof TypeError
+          ? 'Não foi possível conectar ao servidor. Confira se você iniciou com "npm run dev" (e não apenas o Vite).'
+          : (err as Error).message
+      );
     } finally {
       setEstimating(false);
     }
@@ -166,129 +203,147 @@ export const ClientApp: React.FC<ClientAppProps> = ({
     }
   };
 
-  // Apply Coupon Code
-  const handleApplyCoupon = () => {
-    const coupon = MOCK_COUPONS.find(c => c.code.toUpperCase() === couponCode.trim().toUpperCase());
-    if (coupon) {
+  // Apply Coupon Code — validação real na API
+  const handleApplyCoupon = async () => {
+    const code = couponCode.trim().toUpperCase();
+    if (!code) return;
+    try {
+      const coupon = await api.validateCoupon(code);
       setCouponDiscount(coupon.discount);
+      setCouponType(coupon.type);
       setCouponApplied(true);
       setCouponError('');
-    } else {
-      setCouponError('Cupom inválido');
+    } catch (err) {
+      setCouponError(err instanceof ApiError && err.status === 404 ? 'Cupom inválido' : 'Erro ao validar cupom');
     }
   };
 
-  // Submit/Request service now (like Calling Uber)
-  const handleRequestService = () => {
+  // Submit/Request service — cria o chamado REAL no servidor.
+  // O desconto do cupom é aplicado pelo servidor (fonte da verdade).
+  const handleRequestService = async () => {
     if (!description.trim()) {
       alert("Descreva o problema antes de solicitar.");
       return;
     }
+    if (scheduleMode === 'scheduled' && !scheduledFor) {
+      alert("Escolha a data e hora do agendamento.");
+      return;
+    }
 
-    const price = estimateData 
-      ? Math.round((estimateData.minPrice + estimateData.maxPrice) / 2) 
+    const basePrice = estimateData
+      ? Math.round((estimateData.minPrice + estimateData.maxPrice) / 2)
       : 150;
 
-    const discountAmount = couponApplied 
-      ? (MOCK_COUPONS.find(c => c.code.toUpperCase() === couponCode.trim().toUpperCase())?.type === 'percentage'
-        ? Math.round(price * (couponDiscount / 100))
-        : couponDiscount)
-      : 0;
+    setRequesting(true);
+    setRequestError('');
+    try {
+      const res = await api.createJob({
+        category,
+        description: description.trim(),
+        address: address.trim(),
+        estimatedPrice: basePrice,
+        location: clientGeoPos,
+        couponCode: couponApplied ? couponCode.trim().toUpperCase() : undefined,
+        scheduledFor: scheduleMode === 'scheduled' && scheduledFor ? new Date(scheduledFor).toISOString() : undefined,
+      });
 
-    const finalEstimate = Math.max(price - discountAmount, 50);
-
-    const newJob: Job = {
-      id: `job_${Date.now()}`,
-      clientId: "c1",
-      clientName: "João Silva",
-      providerId: null,
-      providerName: null,
-      category: category,
-      status: "searching",
-      description: description,
-      address: address,
-      location: clientLoc,
-      estimatedPrice: finalEstimate,
-      finalPrice: null,
-      paymentMethod: 'pix',
-      paymentStatus: 'pending',
-      createdAt: new Date().toISOString(),
-      chatHistory: [],
-      commissionPercent: 15,
-      logs: [`Chamado de ${category} aberto pelo cliente João Silva às ${new Date().toLocaleTimeString()}`]
-    };
-
-    setCurrentJob(newJob);
-    setActiveTab('active');
+      const job = mapServerJob(res.job);
+      job.logs = [
+        job.scheduledFor
+          ? `Serviço de ${category} AGENDADO para ${new Date(job.scheduledFor).toLocaleString('pt-BR')}.`
+          : `Chamado de ${category} aberto às ${new Date().toLocaleTimeString('pt-BR')}.`,
+        res.candidates.length > 0
+          ? `${res.candidates.length} profissional(is) disponível(is) na região foram notificados.`
+          : 'Buscando profissionais disponíveis na região...'
+      ];
+      setCurrentJob(job);
+      setActiveTab('active');
+    } catch (err) {
+      setRequestError(err instanceof ApiError ? err.message : 'Erro inesperado ao criar o chamado.');
+    } finally {
+      setRequesting(false);
+    }
   };
 
-  // Send message inside chat - uses Gemini model for provider response
+  // Chat REAL: a mensagem vai para o servidor; a resposta do prestador
+  // chega pela sincronização (ele responde do próprio dispositivo).
   const handleSendChatMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chatMessage.trim() || !currentJob) return;
+    const text = chatMessage.trim();
+    if (!text || !currentJob) return;
 
-    const clientMsg: Message = {
-      id: `msg_${Date.now()}`,
-      sender: 'client',
-      text: chatMessage,
-      timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-    };
-
-    const updatedJob = {
-      ...currentJob,
-      chatHistory: [...currentJob.chatHistory, clientMsg]
-    };
-    setCurrentJob(updatedJob);
-    const messageToSend = chatMessage;
     setChatMessage('');
     setSendingChat(true);
 
-    try {
-      const res = await fetch('/api/chat-provider', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          category: currentJob.category,
-          jobDescription: currentJob.description,
-          providerName: currentJob.providerName || "Profissional",
-          chatHistory: updatedJob.chatHistory,
-          newMessage: messageToSend
-        })
-      });
-      const data = await res.json();
-      
-      const providerMsg: Message = {
-        id: `msg_p_${Date.now()}`,
-        sender: 'provider',
-        text: data.response,
-        timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-      };
+    // Atualização otimista: mostra a mensagem imediatamente
+    const optimistic: Message = {
+      id: `local_${Date.now()}`,
+      sender: 'client',
+      text,
+      timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+    };
+    setCurrentJob(prev => prev ? { ...prev, chatHistory: [...prev.chatHistory, optimistic] } : prev);
 
-      setCurrentJob(prev => {
-        if (!prev) return null;
-        return {
-          ...prev,
-          chatHistory: [...prev.chatHistory, providerMsg]
-        };
-      });
+    try {
+      await api.sendMessage(currentJob.id, { id: DEMO_CLIENT.id, role: 'client' }, text);
     } catch (err) {
-      console.error(err);
+      // Falhou: remove a otimista e devolve o texto para o campo
+      setCurrentJob(prev => prev ? { ...prev, chatHistory: prev.chatHistory.filter(m => m.id !== optimistic.id) } : prev);
+      setChatMessage(text);
+      alert(err instanceof ApiError ? err.message : 'Falha ao enviar a mensagem.');
     } finally {
       setSendingChat(false);
     }
   };
 
-  // Confirm simulated Payment
-  const handleConfirmPayment = (method: 'pix' | 'card') => {
+  // Pagamento via API (transição completed -> paid no servidor)
+  const handleConfirmPayment = async (method: 'pix' | 'card') => {
     if (!currentJob) return;
+    try {
+      const server = await api.transition(currentJob.id, 'pay', { id: DEMO_CLIENT.id, role: 'client' }, { paymentMethod: method });
+      setCurrentJob(prev => {
+        if (!prev) return prev;
+        const merged = mapServerJob(server, prev);
+        merged.logs = [...prev.logs, `Pagamento de R$ ${merged.finalPrice || merged.estimatedPrice} realizado via ${method === 'pix' ? 'PIX' : 'Cartão'}.`];
+        return merged;
+      });
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Falha ao processar o pagamento.');
+    }
+  };
 
-    const updatedJob: Job = {
-      ...currentJob,
-      paymentMethod: method,
-      paymentStatus: 'paid',
-      logs: [...currentJob.logs, `Pagamento de R$ ${currentJob.finalPrice || currentJob.estimatedPrice} realizado via ${method === 'pix' ? 'PIX' : 'Cartão'}.`]
-    };
-    setCurrentJob(updatedJob);
+  // Cancelamento (permitido enquanto busca ou logo após o aceite)
+  const handleCancelJob = async () => {
+    if (!currentJob) return;
+    try {
+      if (currentJob.synced) {
+        await api.transition(currentJob.id, 'cancel', { id: DEMO_CLIENT.id, role: 'client' });
+      }
+      setCurrentJob(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setCurrentJob(null); // já não existe no servidor
+      } else {
+        alert(err instanceof ApiError ? err.message : 'Falha ao cancelar.');
+      }
+    }
+  };
+
+  // Abrir disputa via API
+  const handleOpenDispute = async () => {
+    if (!currentJob) return;
+    const reason = "Cliente não concorda com a finalização do serviço.";
+    try {
+      const server = await api.transition(currentJob.id, 'dispute', { id: DEMO_CLIENT.id, role: 'client' }, { disputeReason: reason });
+      setCurrentJob(prev => {
+        if (!prev) return prev;
+        const merged = mapServerJob(server, prev);
+        merged.logs = [...prev.logs, 'Disputa aberta pelo cliente.'];
+        return merged;
+      });
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Falha ao abrir a disputa.');
+    }
   };
 
   // Finish and rate the service
@@ -374,10 +429,10 @@ export const ClientApp: React.FC<ClientAppProps> = ({
 
       {/* 1. TAB: SOLICITAR SERVIÇO */}
       {activeTab === 'request' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="grid grid-cols-1 @4xl:grid-cols-12 gap-6 items-start">
           
           {/* Form Area */}
-          <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex flex-col gap-5">
+          <div className="@4xl:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex flex-col gap-5">
             <div>
               <h2 className="text-lg font-bold text-slate-950 flex items-center gap-2">
                 <Compass className="w-5 h-5 text-orange-500" />
@@ -389,7 +444,7 @@ export const ClientApp: React.FC<ClientAppProps> = ({
             {/* Category selection */}
             <div>
               <label className="text-xs font-bold text-slate-700 block mb-2.5">CATEGORIA DO SERVIÇO</label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-2 @md:grid-cols-4 gap-2.5">
                 {(['encanador', 'eletricista', 'pintor', 'marceneiro', 'servicos_gerais', 'mudanca_frete', 'pedreiro', 'dedetizacao'] as ServiceCategory[]).map((cat) => (
                   <button
                     key={cat}
@@ -415,6 +470,71 @@ export const ClientApp: React.FC<ClientAppProps> = ({
                 onChange={(e) => setAddress(e.target.value)}
                 className="w-full text-xs border border-slate-200 rounded-xl px-3.5 py-2.5 text-slate-800 bg-slate-50 focus:bg-white focus:ring-1 focus:ring-orange-500 outline-none"
               />
+
+              {/* GPS real do dispositivo */}
+              <div className="flex flex-wrap items-center gap-2 mt-1">
+                <button
+                  type="button"
+                  onClick={clientGeo.getOnce}
+                  disabled={!clientGeo.supported}
+                  className="text-[10px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 disabled:opacity-50 transition-all"
+                >
+                  <MapPin className="w-3 h-3 text-orange-500" />
+                  Usar minha localização (GPS)
+                </button>
+                {geocoding && (
+                  <span className="text-[9px] font-mono bg-slate-100 text-slate-500 border border-slate-200 rounded px-2 py-1">
+                    Identificando endereço...
+                  </span>
+                )}
+                {!geocoding && clientGeo.fix && (
+                  <span className="text-[9px] font-mono bg-emerald-50 text-emerald-700 border border-emerald-100 rounded px-2 py-1">
+                    {clientGeo.fix.lat.toFixed(5)}, {clientGeo.fix.lng.toFixed(5)} (±{clientGeo.fix.accuracy}m)
+                  </span>
+                )}
+              </div>
+              {clientGeo.error && (
+                <span className="text-[10px] text-red-500">{clientGeo.error}</span>
+              )}
+              {geocodeError && (
+                <span className="text-[10px] text-amber-600">{geocodeError}</span>
+              )}
+              {!clientGeo.supported && (
+                <span className="text-[10px] text-slate-400">Geolocalização não suportada neste navegador.</span>
+              )}
+            </div>
+
+            {/* Scheduling: now or later */}
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5 text-slate-500" />
+                QUANDO VOCÊ PRECISA?
+              </label>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setScheduleMode('now')}
+                  className={`flex-1 py-2.5 text-xs font-bold rounded-xl border transition-all ${scheduleMode === 'now' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'}`}
+                >
+                  Agora (imediato)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScheduleMode('scheduled')}
+                  className={`flex-1 py-2.5 text-xs font-bold rounded-xl border transition-all ${scheduleMode === 'scheduled' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'}`}
+                >
+                  Agendar data/hora
+                </button>
+              </div>
+              {scheduleMode === 'scheduled' && (
+                <input
+                  type="datetime-local"
+                  value={scheduledFor}
+                  min={new Date(Date.now() + 60 * 60 * 1000).toISOString().slice(0, 16)}
+                  onChange={(e) => setScheduledFor(e.target.value)}
+                  className="w-full text-xs border border-slate-200 rounded-xl px-3.5 py-2.5 text-slate-800 bg-slate-50 focus:bg-white focus:ring-1 focus:ring-orange-500 outline-none"
+                />
+              )}
             </div>
 
             {/* Problem Description */}
@@ -483,11 +603,23 @@ export const ClientApp: React.FC<ClientAppProps> = ({
                 )}
               </button>
             </div>
+
+            {estimateError && (
+              <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl px-3.5 py-2.5 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{estimateError}</span>
+              </div>
+            )}
           </div>
 
           {/* Map & Estimate Details */}
-          <div className="lg:col-span-5 flex flex-col gap-6">
-            <VectorMap clientLoc={clientLoc} providerLoc={null} status="idle" onSelectLocation={(loc) => setClientLoc(loc)} />
+          <div className="@4xl:col-span-5 flex flex-col gap-6">
+            <RealMap
+              center={clientGeoPos}
+              client={clientGeoPos}
+              onSelect={(pos) => setClientGeoPos(pos)}
+              hudLabel="LOCAL DO SERVIÇO"
+            />
 
             {/* AI Budget Box */}
             {estimateData && (
@@ -541,11 +673,27 @@ export const ClientApp: React.FC<ClientAppProps> = ({
                 {/* Confirm call button */}
                 <button
                   onClick={handleRequestService}
-                  className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs py-3.5 rounded-xl transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2 mt-2"
+                  disabled={requesting}
+                  className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs py-3.5 rounded-xl transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2 mt-2 disabled:opacity-60"
                 >
-                  Confirmar e Chamar Agora (Estilo Uber)
-                  <ArrowRight className="w-4 h-4 text-slate-950" />
+                  {requesting ? (
+                    <>
+                      <span className="w-3.5 h-3.5 border-2 border-slate-700 border-t-slate-950 rounded-full animate-spin"></span>
+                      Criando chamado...
+                    </>
+                  ) : (
+                    <>
+                      {scheduleMode === 'scheduled' ? 'Confirmar Agendamento' : 'Confirmar e Chamar Agora'}
+                      <ArrowRight className="w-4 h-4 text-slate-950" />
+                    </>
+                  )}
                 </button>
+                {requestError && (
+                  <div className="bg-red-500/20 border border-red-400/40 text-red-200 text-[11px] rounded-xl px-3 py-2 flex items-start gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{requestError}</span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -570,11 +718,11 @@ export const ClientApp: React.FC<ClientAppProps> = ({
 
       {/* 2. TAB: ACOMPANHAR SERVIÇO EM ANDAMENTO */}
       {activeTab === 'active' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="grid grid-cols-1 @4xl:grid-cols-12 gap-6 items-start">
           
           {/* Active Job States */}
           {!currentJob ? (
-            <div className="lg:col-span-12 bg-white rounded-2xl border border-slate-200 p-8 text-center flex flex-col items-center justify-center gap-4">
+            <div className="@4xl:col-span-12 bg-white rounded-2xl border border-slate-200 p-8 text-center flex flex-col items-center justify-center gap-4">
               <Clock className="w-10 h-10 text-slate-300" />
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Nenhuma solicitação ativa</h3>
@@ -590,7 +738,7 @@ export const ClientApp: React.FC<ClientAppProps> = ({
           ) : (
             <>
               {/* Left Column: Tracking and Status Dashboard */}
-              <div className="lg:col-span-7 flex flex-col gap-5">
+              <div className="@4xl:col-span-7 flex flex-col gap-5">
                 
                 {/* Searching State */}
                 {currentJob.status === 'searching' && (
@@ -611,7 +759,7 @@ export const ClientApp: React.FC<ClientAppProps> = ({
                     </div>
 
                     <button
-                      onClick={() => setCurrentJob(null)}
+                      onClick={handleCancelJob}
                       className="text-xs text-red-400 hover:text-red-300 underline font-semibold mt-4 z-10"
                     >
                       Cancelar Solicitação
@@ -624,14 +772,19 @@ export const ClientApp: React.FC<ClientAppProps> = ({
                   <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col gap-4">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                       <div className="flex items-center gap-3">
-                        <div className="relative">
-                          <img 
-                            src={MOCK_PROVIDERS.find(p => p.id === currentJob.providerId)?.avatar || "https://images.unsplash.com/photo-1540569014015-19a7be504e3a"} 
-                            alt={currentJob.providerName || "Professional"} 
-                            className="w-12 h-12 rounded-full object-cover border border-slate-100"
+                        <button
+                          type="button"
+                          onClick={() => setShowProviderProfile(true)}
+                          className="relative focus:outline-none"
+                          title="Ver perfil do profissional"
+                        >
+                          <img
+                            src={MOCK_PROVIDERS.find(p => p.id === currentJob.providerId)?.avatar || "https://images.unsplash.com/photo-1540569014015-19a7be504e3a"}
+                            alt={currentJob.providerName || "Professional"}
+                            className="w-12 h-12 rounded-full object-cover border border-slate-100 hover:ring-2 hover:ring-orange-400 transition-all"
                           />
                           <span className="absolute bottom-0 right-0 bg-orange-500 h-3 w-3 rounded-full border-2 border-white"></span>
-                        </div>
+                        </button>
                         <div>
                           <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded font-bold uppercase tracking-wide">
                             {currentJob.status === 'accepted' ? 'A Caminho' : 'Chegou no Local'}
@@ -649,6 +802,13 @@ export const ClientApp: React.FC<ClientAppProps> = ({
                         <span className="text-lg font-black text-slate-950">R$ {currentJob.estimatedPrice}</span>
                       </div>
                     </div>
+
+                    {currentJob.scheduledFor && (
+                      <div className="flex items-center gap-2 bg-amber-50 border border-amber-100 rounded-xl p-3 text-xs text-amber-800 font-semibold">
+                        <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>Serviço agendado para {new Date(currentJob.scheduledFor).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
+                      </div>
+                    )}
 
                     <div className="flex items-center gap-3 bg-slate-50 border border-slate-100 rounded-xl p-3 text-xs text-slate-600">
                       <Clock className="w-4 h-4 text-slate-500 shrink-0" />
@@ -701,7 +861,7 @@ export const ClientApp: React.FC<ClientAppProps> = ({
                     <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 text-center">
                       <span className="text-[10px] text-zinc-400 font-bold uppercase block mb-1">Tempo Decorrido</span>
                       <span className="text-3xl font-black font-mono tracking-widest text-white">
-                        {String(currentJob.timerMinutes || 0).padStart(2, '0')}:{String(currentJob.timerSeconds || 0).padStart(2, '0')}
+                        {elapsed.mm}:{elapsed.ss}
                       </span>
                     </div>
 
@@ -763,9 +923,18 @@ export const ClientApp: React.FC<ClientAppProps> = ({
                         </div>
                       </div>
                     ) : (
-                      <div className="bg-orange-50 border border-orange-100 rounded-xl p-4 text-center text-orange-800 flex items-center justify-center gap-2 text-xs font-bold">
-                        <Check className="w-5 h-5 text-orange-600" />
-                        <span>PAGAMENTO PROCESSADO COM SUCESSO DENTRO DA PLATAFORMA!</span>
+                      <div className="flex flex-col gap-2.5">
+                        <div className="bg-orange-50 border border-orange-100 rounded-xl p-4 text-center text-orange-800 flex items-center justify-center gap-2 text-xs font-bold">
+                          <Check className="w-5 h-5 text-orange-600" />
+                          <span>PAGAMENTO PROCESSADO COM SUCESSO DENTRO DA PLATAFORMA!</span>
+                        </div>
+                        <button
+                          onClick={() => openReceipt(currentJob)}
+                          className="w-full border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-bold py-2.5 rounded-xl transition-all flex items-center justify-center gap-2"
+                        >
+                          <FileText className="w-4 h-4 text-orange-500" />
+                          Baixar Recibo (PDF)
+                        </button>
                       </div>
                     )}
 
@@ -773,15 +942,7 @@ export const ClientApp: React.FC<ClientAppProps> = ({
                     <div className="border-t border-slate-100 pt-4 flex justify-between items-center text-xs">
                       <span className="text-slate-500">Problemas com o serviço?</span>
                       <button
-                        onClick={() => {
-                          const updated = {
-                            ...currentJob,
-                            status: 'disputed' as const,
-                            disputeReason: "Cliente não concorda com a finalização",
-                            logs: [...currentJob.logs, "Disputa aberta pelo cliente."]
-                          };
-                          setCurrentJob(updated);
-                        }}
+                        onClick={handleOpenDispute}
                         className="text-red-500 hover:text-red-600 font-semibold underline"
                       >
                         Abrir Disputa / Contestação
@@ -839,35 +1000,30 @@ export const ClientApp: React.FC<ClientAppProps> = ({
 
                     <div className="bg-white border border-red-100 rounded-xl p-4 flex flex-col gap-2 text-xs">
                       <span className="font-semibold text-slate-800">Motivo:</span>
-                      <p className="text-slate-600 italic">"Cliente relatou que o problema não foi 100% resolvido conforme o acordado originalmente."</p>
+                      <p className="text-slate-600 italic">"{currentJob.disputeReason || 'Cliente não concorda com a finalização do serviço.'}"</p>
                     </div>
 
-                    <div className="flex gap-3 justify-end mt-2">
-                      <button
-                        onClick={() => {
-                          const updated = {
-                            ...currentJob,
-                            status: 'completed' as const,
-                            logs: [...currentJob.logs, "Disputa cancelada pelo cliente."]
-                          };
-                          setCurrentJob(updated);
-                        }}
-                        className="bg-slate-200 hover:bg-slate-300 text-slate-800 text-[11px] font-bold py-2 px-4 rounded-xl"
-                      >
-                        Retirar Reclamação
-                      </button>
-                    </div>
+                    <p className="text-[10px] text-red-600/80">
+                      A mediação é conduzida pela equipe administrativa com apoio do árbitro de IA. Você será notificado da decisão.
+                    </p>
                   </div>
                 )}
 
               </div>
 
               {/* Right Column: Dynamic Maps HUD and Live Internal Chat Panel */}
-              <div className="lg:col-span-5 flex flex-col gap-5">
+              <div className="@4xl:col-span-5 flex flex-col gap-5">
                 
-                {/* Map Panel showing routing or tracking */}
+                {/* Map Panel: posição real do serviço + GPS ao vivo do prestador */}
                 {currentJob.status !== 'searching' && (
-                  <VectorMap clientLoc={clientLoc} providerLoc={MOCK_PROVIDERS.find(p => p.id === currentJob.providerId)?.location || null} status={currentJob.status} />
+                  <RealMap
+                    center={currentJob.geo || clientGeoPos}
+                    client={currentJob.geo || clientGeoPos}
+                    provider={currentJob.providerGeo || null}
+                    hudLabel={currentJob.status === 'accepted' ? 'PRESTADOR A CAMINHO — GPS AO VIVO' : 'GPS AO VIVO'}
+                    routeGeometry={routeGeometry}
+                    routeInfo={routeInfo}
+                  />
                 )}
 
                 {/* Internal Chat Panel client <-> provider */}
@@ -990,12 +1146,86 @@ export const ClientApp: React.FC<ClientAppProps> = ({
                       "{job.reviewFromClient}"
                     </div>
                   )}
+
+                  {job.paymentStatus === 'paid' && (
+                    <button
+                      onClick={() => openReceipt(job)}
+                      className="self-start text-[10px] font-bold text-slate-600 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 transition-all"
+                    >
+                      <FileText className="w-3 h-3 text-orange-500" />
+                      Recibo (PDF)
+                    </button>
+                  )}
                 </div>
               ))
             )}
           </div>
         </div>
       )}
+
+      {/* Provider public profile modal */}
+      {showProviderProfile && currentJob?.providerId && (() => {
+        const prov = MOCK_PROVIDERS.find(p => p.id === currentJob.providerId);
+        if (!prov) return null;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setShowProviderProfile(false)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 flex flex-col gap-4 max-h-[85vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-4">
+                <img src={prov.avatar} alt={prov.name} className="w-16 h-16 rounded-full object-cover border-2 border-orange-400" />
+                <div>
+                  <h3 className="font-black text-slate-950">{prov.name}</h3>
+                  <span className="text-[11px] text-slate-500 capitalize">{prov.category}</span>
+                  <div className="flex items-center gap-1 mt-0.5 text-xs">
+                    <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                    <strong>{prov.rating}</strong>
+                    <span className="text-slate-400">· {prov.jobsCount} serviços</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex gap-2 text-[9px] font-bold">
+                <span className="bg-emerald-50 text-emerald-700 border border-emerald-100 rounded-full px-2.5 py-1 flex items-center gap-1">
+                  <ShieldAlert className="w-3 h-3" /> IDENTIDADE VERIFICADA
+                </span>
+                <span className="bg-emerald-50 text-emerald-700 border border-emerald-100 rounded-full px-2.5 py-1">
+                  FICHA LIMPA
+                </span>
+              </div>
+
+              <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 border border-slate-100 rounded-xl p-3">
+                {prov.bio}
+              </p>
+
+              {prov.portfolio.length > 0 && (
+                <div>
+                  <span className="text-[10px] font-bold text-slate-400 uppercase block mb-1.5">Portfólio de trabalhos</span>
+                  <div className="flex flex-col gap-1.5">
+                    {prov.portfolio.map((item, i) => (
+                      <div key={i} className="text-[11px] text-slate-600 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                        <Check className="w-3 h-3 text-orange-500 shrink-0" />
+                        {item}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <button
+                onClick={() => setShowProviderProfile(false)}
+                className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs py-2.5 rounded-xl transition-all"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );
